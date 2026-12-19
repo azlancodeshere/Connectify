@@ -2,6 +2,7 @@ require('dotenv').config();
 
 const express = require('express');
 const cors = require('cors');
+const zlib = require('zlib');
 const connectDb = require('./db/db');
 
 const authRoutes = require('./routes/auth');
@@ -21,19 +22,59 @@ const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
   .map((origin) => origin.trim().replace(/\/$/, ''))
   .filter(Boolean);
 
-app.use(
-  cors({
-    origin(origin, callback) {
-      
-      if (!origin || allowedOrigins.includes(origin.replace(/\/$/, ''))) {
-        return callback(null, true);
+// Supports exact origins and simple '*' wildcards (e.g. https://*.vercel.app).
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const clean = origin.replace(/\/$/, '');
+  return allowedOrigins.some((pattern) => {
+    if (pattern === '*' || pattern === clean) return true;
+    if (pattern.includes('*')) {
+      const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+      return new RegExp(`^${escaped}$`).test(clean);
+    }
+    return false;
+  });
+}
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (isOriginAllowed(origin)) return callback(null, true);
+    console.warn(`CORS blocked origin: ${origin} (allowed: ${allowedOrigins.join(', ')})`);
+    return callback(null, false);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+
+// Lightweight zero-dependency gzip compression for JSON payloads >= 1 KB.
+app.use((req, res, next) => {
+  const acceptEncoding = req.headers['accept-encoding'] || '';
+  if (!acceptEncoding.includes('gzip')) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    const payload = JSON.stringify(body);
+    if (payload.length < 1024) {
+      return origJson(body);
+    }
+    zlib.gzip(payload, (err, compressed) => {
+      if (err || res.headersSent) {
+        return origJson(body);
       }
-      return callback(new Error(`Origin ${origin} is not allowed by CORS`));
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  })
-);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', compressed.length);
+      return res.end(compressed);
+    });
+    return res;
+  };
+  return next();
+});
 
 
 app.use(express.json({ limit: '10mb' }));
