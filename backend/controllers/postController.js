@@ -47,40 +47,54 @@ function formatPostDoc(doc) {
 
 
 async function computeFeedStats(user) {
-  const [globalAgg] = await Post.aggregate([
+  const globalStages = [
     {
-      $group: {
-        _id: null,
-        totalPosts: { $sum: 1 },
-        totalLikes: { $sum: { $size: { $ifNull: ['$likes', []] } } },
-        totalComments: { $sum: { $size: { $ifNull: ['$comments', []] } } },
+      $project: {
+        author: 1,
+        likeCount: { $size: { $ifNull: ['$likes', []] } },
+        commentCount: { $size: { $ifNull: ['$comments', []] } },
       },
     },
-  ]);
-
-  let userPosts = 0;
-  let userLikesReceived = 0;
-  if (user) {
-    const [personalAgg] = await Post.aggregate([
-      { $match: { author: user._id } },
-      {
-        $group: {
-          _id: null,
-          userPosts: { $sum: 1 },
-          userLikesReceived: { $sum: { $size: { $ifNull: ['$likes', []] } } },
-        },
+    {
+      $facet: {
+        global: [
+          {
+            $group: {
+              _id: null,
+              totalPosts: { $sum: 1 },
+              totalLikes: { $sum: '$likeCount' },
+              totalComments: { $sum: '$commentCount' },
+            },
+          },
+        ],
+        ...(user
+          ? {
+              personal: [
+                { $match: { author: user._id } },
+                {
+                  $group: {
+                    _id: null,
+                    userPosts: { $sum: 1 },
+                    userLikesReceived: { $sum: '$likeCount' },
+                  },
+                },
+              ],
+            }
+          : {}),
       },
-    ]);
-    userPosts = personalAgg?.userPosts || 0;
-    userLikesReceived = personalAgg?.userLikesReceived || 0;
-  }
+    },
+  ];
+
+  const [result] = await Post.aggregate(globalStages);
+  const globalAgg = result?.global?.[0];
+  const personalAgg = result?.personal?.[0];
 
   return {
     totalPosts: globalAgg?.totalPosts || 0,
     totalLikes: globalAgg?.totalLikes || 0,
     totalComments: globalAgg?.totalComments || 0,
-    userPosts,
-    userLikesReceived,
+    userPosts: personalAgg?.userPosts || 0,
+    userLikesReceived: personalAgg?.userLikesReceived || 0,
   };
 }
 
@@ -158,7 +172,7 @@ async function createPost(req, res) {
 async function getFeed(req, res) {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 50);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 6, 1), 50);
     const skip = (page - 1) * limit;
     const filter = String(req.query.filter || 'all').toLowerCase();
     const sort = String(req.query.sort || 'latest').toLowerCase();
@@ -197,13 +211,16 @@ async function getFeed(req, res) {
       postsPromise = Post.find(query)
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(limit);
+        .limit(limit)
+        .lean()
+        .then((docs) => docs.map(formatPostDoc));
     }
 
+    // Only compute aggregate stats on page 1 so loading more pages stays lightweight.
     const [posts, total, stats] = await Promise.all([
       postsPromise,
       Post.countDocuments(query),
-      computeFeedStats(user),
+      page === 1 ? computeFeedStats(user) : Promise.resolve(undefined),
     ]);
 
     return res.json({
@@ -215,7 +232,7 @@ async function getFeed(req, res) {
         total,
         totalPages: Math.max(Math.ceil(total / limit), 1),
         hasMore: page * limit < total,
-        stats,
+        ...(stats ? { stats } : {}),
       },
     });
   } catch (err) {
