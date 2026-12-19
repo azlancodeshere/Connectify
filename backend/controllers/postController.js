@@ -2,9 +2,51 @@ const mongoose = require('mongoose');
 const Post = require('../models/Post');
 const User = require('../models/User');
 
-const MAX_IMAGE_CHARS = 6 * 1024 * 1024; 
+const MAX_IMAGE_CHARS = 6 * 1024 * 1024;
 const ALLOWED_DATA_IMAGE_PREFIX =
   /^data:image\/(png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff|x-icon|vnd\.microsoft\.icon);base64,/i;
+const DATA_IMAGE_MARKER = '__DATA_IMAGE__';
+
+// Fast MongoDB projection: replaces large base64 blobs with a tiny marker so
+// Atlas never sends megabytes of image data on feed/like/comment queries.
+const FEED_PROJECTION = {
+  author: 1,
+  authorName: 1,
+  authorAvatarColor: 1,
+  text: 1,
+  image: {
+    $cond: [
+      { $regexMatch: { input: { $ifNull: ['$image', ''] }, regex: '^data:image/' } },
+      DATA_IMAGE_MARKER,
+      { $ifNull: ['$image', ''] },
+    ],
+  },
+  likes: 1,
+  comments: 1,
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+// Lightweight in-memory caches (cleared automatically on any write).
+const USER_CACHE_TTL_MS = 5 * 60 * 1000;
+const FEED_CACHE_TTL_MS = 15 * 1000;
+const MAX_IMAGE_CACHE_ITEMS = 30;
+
+const userCache = new Map(); // userId -> { data, expiresAt }
+const feedCache = new Map(); // cacheKey -> { data, expiresAt }
+const imageCache = new Map(); // postId -> { mime, buffer }
+
+function invalidateFeedCache() {
+  feedCache.clear();
+}
+
+function cacheImage(postId, mime, buffer) {
+  if (imageCache.size >= MAX_IMAGE_CACHE_ITEMS) {
+    const oldestKey = imageCache.keys().next().value;
+    imageCache.delete(oldestKey);
+  }
+  imageCache.set(postId, { mime, buffer });
+}
 
 function isValidImage(value) {
   if (/^https?:\/\/\S+$/i.test(value)) return true;
@@ -18,33 +60,65 @@ function isValidImage(value) {
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
-async function currentUser(req) {
-  if (!req.user?.id || !isValidId(req.user.id)) return null;
-  return User.findById(req.user.id).select('username avatarColor');
+function parseDataImage(dataUrl) {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx <= 0) return null;
+  const header = dataUrl.slice(0, commaIdx);
+  const mimeMatch = header.match(/^data:(image\/[a-z0-9.+-]+);base64$/i);
+  if (!mimeMatch) return null;
+  const buffer = Buffer.from(dataUrl.slice(commaIdx + 1), 'base64');
+  return { mime: mimeMatch[1].toLowerCase(), buffer };
 }
 
+async function currentUser(req) {
+  const id = req.user?.id;
+  if (!id || !isValidId(id)) return null;
 
+  const cached = userCache.get(id);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
 
+  const user = await User.findById(id).select('username avatarColor').lean();
+  if (user) {
+    userCache.set(id, { data: user, expiresAt: Date.now() + USER_CACHE_TTL_MS });
+  }
+  return user;
+}
+
+function formatImageRef(rawImage, id, createdAt) {
+  if (!rawImage) return '';
+  if (rawImage === DATA_IMAGE_MARKER || rawImage.startsWith('data:image/')) {
+    const version = createdAt ? new Date(createdAt).getTime() : 1;
+    return `/posts/${id}/image?v=${version}`;
+  }
+  return rawImage;
+}
 
 function formatPostDoc(doc) {
+  const id = doc._id.toString();
+  const likes = Array.isArray(doc.likes) ? doc.likes : [];
+  const comments = Array.isArray(doc.comments) ? doc.comments : [];
   return {
-    id: doc._id.toString(),
+    id,
     author: doc.author ? doc.author.toString() : '',
     authorName: doc.authorName,
     authorAvatarColor: doc.authorAvatarColor || '#2563eb',
     text: doc.text || '',
-    image: doc.image || '',
-    likes: Array.isArray(doc.likes) ? doc.likes : [],
-    comments: Array.isArray(doc.comments) ? doc.comments : [],
-    likeCount: Array.isArray(doc.likes) ? doc.likes.length : 0,
-    commentCount: Array.isArray(doc.comments) ? doc.comments.length : 0,
+    image: formatImageRef(doc.image, id, doc.createdAt),
+    likes,
+    comments,
+    likeCount: likes.length,
+    commentCount: comments.length,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
 }
 
-
-
+function formatPostSummary(post) {
+  const raw = post.toObject ? post.toObject() : post;
+  return formatPostDoc(raw);
+}
 
 async function computeFeedStats(user) {
   const globalStages = [
@@ -98,10 +172,10 @@ async function computeFeedStats(user) {
   };
 }
 
-
-
-
-
+/**
+ * POST /api/posts
+ * Creates a post with text, image, or both (at least one required).
+ */
 async function createPost(req, res) {
   try {
     const user = await currentUser(req);
@@ -147,10 +221,18 @@ async function createPost(req, res) {
       image,
     });
 
+    // Warm the image cache immediately so the author sees zero extra DB lookup.
+    if (image.startsWith('data:image/')) {
+      const parsed = parseDataImage(image);
+      if (parsed) cacheImage(post._id.toString(), parsed.mime, parsed.buffer);
+    }
+
+    invalidateFeedCache();
+
     return res.status(201).json({
       success: true,
       message: 'Post published successfully',
-      data: { post },
+      data: { post: formatPostSummary(post) },
     });
   } catch (err) {
     console.error('createPost error:', err.message);
@@ -161,14 +243,11 @@ async function createPost(req, res) {
   }
 }
 
-
-
-
-
-
-
-
-
+/**
+ * GET /api/posts
+ * Fast paginated feed: returns lightweight post JSON (cacheable image URLs)
+ * and serves hot page-1 requests from memory (invalidated on every write).
+ */
 async function getFeed(req, res) {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
@@ -177,6 +256,14 @@ async function getFeed(req, res) {
     const filter = String(req.query.filter || 'all').toLowerCase();
     const sort = String(req.query.sort || 'latest').toLowerCase();
     const search = String(req.query.search || '').trim();
+
+    const cacheKey = `${req.user?.id || 'guest'}|${filter}|${sort}|${page}|${limit}`;
+    if (!search) {
+      const cached = feedCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return res.json({ success: true, data: cached.data });
+      }
+    }
 
     const user = req.user ? await currentUser(req) : null;
     const query = {};
@@ -198,43 +285,40 @@ async function getFeed(req, res) {
       query.$or = [{ text: regex }, { authorName: regex }];
     }
 
-    let postsPromise;
-    if (sort === 'popular') {
-      postsPromise = Post.aggregate([
-        { $match: query },
-        { $addFields: { _likeCount: { $size: { $ifNull: ['$likes', []] } } } },
-        { $sort: { _likeCount: -1, createdAt: -1 } },
-        { $skip: skip },
-        { $limit: limit },
-      ]).then((docs) => docs.map(formatPostDoc));
-    } else {
-      postsPromise = Post.find(query)
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean()
-        .then((docs) => docs.map(formatPostDoc));
-    }
+    const sortStage =
+      sort === 'popular'
+        ? [{ $addFields: { _likeCount: { $size: { $ifNull: ['$likes', []] } } } }, { $sort: { _likeCount: -1, createdAt: -1 } }]
+        : [{ $sort: { createdAt: -1 } }];
 
-    // Only compute aggregate stats on page 1 so loading more pages stays lightweight.
+    const postsPromise = Post.aggregate([
+      { $match: query },
+      ...sortStage,
+      { $skip: skip },
+      { $limit: limit },
+      { $project: FEED_PROJECTION },
+    ]).then((docs) => docs.map(formatPostDoc));
+
     const [posts, total, stats] = await Promise.all([
       postsPromise,
       Post.countDocuments(query),
       page === 1 ? computeFeedStats(user) : Promise.resolve(undefined),
     ]);
 
-    return res.json({
-      success: true,
-      data: {
-        posts,
-        page,
-        limit,
-        total,
-        totalPages: Math.max(Math.ceil(total / limit), 1),
-        hasMore: page * limit < total,
-        ...(stats ? { stats } : {}),
-      },
-    });
+    const data = {
+      posts,
+      page,
+      limit,
+      total,
+      totalPages: Math.max(Math.ceil(total / limit), 1),
+      hasMore: page * limit < total,
+      ...(stats ? { stats } : {}),
+    };
+
+    if (!search) {
+      feedCache.set(cacheKey, { data, expiresAt: Date.now() + FEED_CACHE_TTL_MS });
+    }
+
+    return res.json({ success: true, data });
   } catch (err) {
     console.error('getFeed error:', err.message);
     return res.status(500).json({
@@ -244,31 +328,76 @@ async function getFeed(req, res) {
   }
 }
 
+/**
+ * GET /api/posts/:id/image
+ * Streams a post's stored image with immutable browser caching headers.
+ */
+async function getPostImage(req, res) {
+  try {
+    const { id } = req.params;
+    if (!isValidId(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid post ID' });
+    }
 
+    const etag = `"post-img-${id}"`;
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
+    }
 
+    let entry = imageCache.get(id);
+    if (!entry) {
+      const post = await Post.findById(id).select('image').lean();
+      if (!post || !post.image) {
+        return res.status(404).json({ success: false, message: 'Image not found' });
+      }
+      if (/^https?:\/\//i.test(post.image)) {
+        return res.redirect(302, post.image);
+      }
+      const parsed = parseDataImage(post.image);
+      if (!parsed) {
+        return res.status(404).json({ success: false, message: 'Invalid image data' });
+      }
+      entry = parsed;
+      cacheImage(id, entry.mime, entry.buffer);
+    }
 
+    res.setHeader('Content-Type', entry.mime);
+    res.setHeader('Content-Length', entry.buffer.length);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('ETag', etag);
+    return res.end(entry.buffer);
+  } catch (err) {
+    console.error('getPostImage error:', err.message);
+    return res.status(500).json({ success: false, message: 'Server error while loading image' });
+  }
+}
 
+/**
+ * GET /api/posts/:id
+ */
 async function getPostById(req, res) {
   try {
     if (!isValidId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid post ID' });
     }
-    const post = await Post.findById(req.params.id);
-    if (!post) {
+    const [doc] = await Post.aggregate([
+      { $match: { _id: new mongoose.Types.ObjectId(req.params.id) } },
+      { $project: FEED_PROJECTION },
+    ]);
+    if (!doc) {
       return res.status(404).json({ success: false, message: 'Post not found' });
     }
-    return res.json({ success: true, data: { post } });
+    return res.json({ success: true, data: { post: formatPostDoc(doc) } });
   } catch (err) {
     console.error('getPostById error:', err.message);
     return res.status(500).json({ success: false, message: 'Server error' });
   }
 }
 
-
-
-
-
-
+/**
+ * POST /api/posts/:id/like
+ * Atomically toggles like without transferring the full base64 image.
+ */
 async function toggleLike(req, res) {
   try {
     if (!isValidId(req.params.id)) {
@@ -279,34 +408,36 @@ async function toggleLike(req, res) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    const exists = await Post.exists({ _id: req.params.id });
-    if (!exists) {
-      return res.status(404).json({ success: false, message: 'Post not found' });
-    }
-
-    
     const pulled = await Post.findOneAndUpdate(
       { _id: req.params.id, likes: user.username },
       { $pull: { likes: user.username } },
-      { returnDocument: 'after' }
-    );
+      { returnDocument: 'after', projection: FEED_PROJECTION }
+    ).lean();
 
     if (pulled) {
+      invalidateFeedCache();
+      const post = formatPostDoc(pulled);
       return res.json({
         success: true,
-        data: { post: pulled, liked: false, likeCount: pulled.likes.length },
+        data: { post, liked: false, likeCount: post.likeCount },
       });
     }
 
     const added = await Post.findByIdAndUpdate(
       req.params.id,
       { $addToSet: { likes: user.username } },
-      { returnDocument: 'after' }
-    );
+      { returnDocument: 'after', projection: FEED_PROJECTION }
+    ).lean();
 
+    if (!added) {
+      return res.status(404).json({ success: false, message: 'Post not found' });
+    }
+
+    invalidateFeedCache();
+    const post = formatPostDoc(added);
     return res.json({
       success: true,
-      data: { post: added, liked: true, likeCount: added.likes.length },
+      data: { post, liked: true, likeCount: post.likeCount },
     });
   } catch (err) {
     console.error('toggleLike error:', err.message);
@@ -317,10 +448,10 @@ async function toggleLike(req, res) {
   }
 }
 
-
-
-
-
+/**
+ * POST /api/posts/:id/comment
+ * Appends a comment without transferring the full base64 image back.
+ */
 async function addComment(req, res) {
   try {
     if (!isValidId(req.params.id)) {
@@ -342,7 +473,7 @@ async function addComment(req, res) {
       });
     }
 
-    const post = await Post.findByIdAndUpdate(
+    const updated = await Post.findByIdAndUpdate(
       req.params.id,
       {
         $push: {
@@ -354,17 +485,19 @@ async function addComment(req, res) {
           },
         },
       },
-      { returnDocument: 'after', runValidators: true }
-    );
+      { returnDocument: 'after', runValidators: true, projection: FEED_PROJECTION }
+    ).lean();
 
-    if (!post) {
+    if (!updated) {
       return res.status(404).json({ success: false, message: 'Post not found' });
     }
 
+    invalidateFeedCache();
+    const post = formatPostDoc(updated);
     return res.status(201).json({
       success: true,
       message: 'Comment added',
-      data: { post, commentCount: post.comments.length },
+      data: { post, commentCount: post.commentCount },
     });
   } catch (err) {
     console.error('addComment error:', err.message);
@@ -375,10 +508,9 @@ async function addComment(req, res) {
   }
 }
 
-
-
-
-
+/**
+ * DELETE /api/posts/:id/comment/:commentId
+ */
 async function deleteComment(req, res) {
   try {
     if (!isValidId(req.params.id) || !isValidId(req.params.commentId)) {
@@ -389,7 +521,7 @@ async function deleteComment(req, res) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    const post = await Post.findById(req.params.id);
+    const post = await Post.findById(req.params.id).select('author comments');
     if (!post) {
       return res.status(404).json({ success: false, message: 'Post not found' });
     }
@@ -408,13 +540,18 @@ async function deleteComment(req, res) {
       });
     }
 
-    comment.deleteOne();
-    await post.save();
+    const updated = await Post.findByIdAndUpdate(
+      req.params.id,
+      { $pull: { comments: { _id: req.params.commentId } } },
+      { returnDocument: 'after', projection: FEED_PROJECTION }
+    ).lean();
 
+    invalidateFeedCache();
+    const formatted = formatPostDoc(updated);
     return res.json({
       success: true,
       message: 'Comment deleted',
-      data: { post, commentCount: post.comments.length },
+      data: { post: formatted, commentCount: formatted.commentCount },
     });
   } catch (err) {
     console.error('deleteComment error:', err.message);
@@ -425,16 +562,15 @@ async function deleteComment(req, res) {
   }
 }
 
-
-
-
-
+/**
+ * DELETE /api/posts/:id
+ */
 async function deletePost(req, res) {
   try {
     if (!isValidId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid post ID' });
     }
-    const post = await Post.findById(req.params.id);
+    const post = await Post.findById(req.params.id).select('author');
     if (!post) {
       return res.status(404).json({ success: false, message: 'Post not found' });
     }
@@ -447,10 +583,13 @@ async function deletePost(req, res) {
     }
 
     await post.deleteOne();
+    imageCache.delete(req.params.id);
+    invalidateFeedCache();
+
     return res.json({
       success: true,
       message: 'Post deleted',
-      data: { id: post.id },
+      data: { id: post._id.toString() },
     });
   } catch (err) {
     console.error('deletePost error:', err.message);
@@ -464,6 +603,7 @@ async function deletePost(req, res) {
 module.exports = {
   createPost,
   getFeed,
+  getPostImage,
   getPostById,
   toggleLike,
   addComment,
