@@ -1,0 +1,24 @@
+# Render infrastructure as code for the Connectify backend.
+# Push this file to GitHub, then in Render choose "New → Blueprint" and select your repo.
+# Secrets (MONGO_URI / JWT_SECRET / CLIENT_ORIGIN) are filled in the Render dashboard —
+# never commit their real values to a public repository.
+services:
+  - type: web
+    name: connectify-backend
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      # Skip devDependencies (mongodb-memory-server) during the Render build.
+      - key: NODE_ENV
+        value: production
+      # Fill these in the Render dashboard after the blueprint creates the service.
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: CLIENT_ORIGIN
+        sync: false
