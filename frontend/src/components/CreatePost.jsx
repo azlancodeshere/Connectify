@@ -4,7 +4,8 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from './Toast';
 import { IconClose, IconImage, IconLink, IconSend } from './Icons';
 
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024; 
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 1200;
 const MAX_TEXT_LENGTH = 5000;
 
 function formatBytes(bytes) {
@@ -14,9 +15,51 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function approxDataUrlBytes(dataUrl) {
+  const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+  return Math.floor((base64.length * 3) / 4);
+}
 
+/**
+ * Resizes and compresses non-GIF images client-side using an offscreen canvas.
+ * Shrinks multi-MB photos down to ~60-180 KB so uploads and feed reloads are fast.
+ */
+function compressImageDataUrl(dataUrl, fileType) {
+  if (fileType === 'image/gif') return Promise.resolve(dataUrl);
 
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
+          const ratio = Math.min(MAX_IMAGE_DIMENSION / width, MAX_IMAGE_DIMENSION / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
 
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(dataUrl);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let compressed = canvas.toDataURL('image/webp', 0.8);
+        // Fallback to JPEG if browser cannot encode WebP.
+        if (!compressed.startsWith('data:image/webp')) {
+          compressed = canvas.toDataURL('image/jpeg', 0.82);
+        }
+
+        resolve(compressed.length < dataUrl.length ? compressed : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
 
 export default function CreatePost({ onCreated, inputRef }) {
   const { user } = useAuth();
@@ -46,9 +89,12 @@ export default function CreatePost({ onCreated, inputRef }) {
     }
 
     const reader = new FileReader();
-    reader.onload = () => {
-      setImage(String(reader.result));
-      setImageLabel(`${file.name} · ${formatBytes(file.size)}`);
+    reader.onload = async () => {
+      const original = String(reader.result);
+      const optimized = await compressImageDataUrl(original, file.type);
+      const finalBytes = approxDataUrlBytes(optimized);
+      setImage(optimized);
+      setImageLabel(`${file.name} · ${formatBytes(finalBytes)}`);
       setShowUrlInput(false);
       setUrlDraft('');
     };

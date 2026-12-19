@@ -14,7 +14,16 @@ import {
   IconUser,
 } from '../components/Icons';
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 6;
+const FEED_CACHE_KEY = 'connectify_feed_cache_v1';
+
+const EMPTY_STATS = {
+  totalPosts: 0,
+  totalLikes: 0,
+  totalComments: 0,
+  userPosts: 0,
+  userLikesReceived: 0,
+};
 
 const TAB_CONFIG = {
   all: { filter: 'all', sort: 'latest', emptyTitle: 'No posts yet', emptyText: 'Be the first to share an update or photo with the community!' },
@@ -23,65 +32,119 @@ const TAB_CONFIG = {
   liked: { filter: 'liked', sort: 'latest', emptyTitle: 'No liked posts yet', emptyText: 'Posts you like will show up in this collection.' },
 };
 
+function readFeedCache(userId) {
+  try {
+    const raw = sessionStorage.getItem(FEED_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.userId !== userId || !Array.isArray(parsed.posts)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeFeedCache(userId, payload) {
+  try {
+    sessionStorage.setItem(
+      FEED_CACHE_KEY,
+      JSON.stringify({ userId, ...payload, savedAt: Date.now() })
+    );
+  } catch {
+    // Ignore storage quota errors (e.g. if posts contain very large base64 images).
+  }
+}
+
 export default function Feed() {
   const { user } = useAuth();
   const composerInputRef = useRef(null);
+  const initialCache = useRef(readFeedCache(user?.id));
+  const postsRef = useRef(initialCache.current?.posts || []);
+  const requestIdRef = useRef(0);
 
-  const [posts, setPosts] = useState([]);
+  const [posts, setPosts] = useState(() => initialCache.current?.posts || []);
   const [activeTab, setActiveTab] = useState('all');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [stats, setStats] = useState({
-    totalPosts: 0,
-    totalLikes: 0,
-    totalComments: 0,
-    userPosts: 0,
-    userLikesReceived: 0,
-  });
-  const [loading, setLoading] = useState(true);
+  const [total, setTotal] = useState(() => initialCache.current?.total || 0);
+  const [hasMore, setHasMore] = useState(() => Boolean(initialCache.current?.hasMore));
+  const [stats, setStats] = useState(() => initialCache.current?.stats || EMPTY_STATS);
+  const [loading, setLoading] = useState(() => !initialCache.current?.posts?.length);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
 
-  
+  useEffect(() => {
+    postsRef.current = posts;
+  }, [posts]);
+
+  // Debounce search input so we don't spam the API while typing.
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), 280);
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  const loadFeed = useCallback(async (targetPage, append, tab, searchQuery) => {
-    const cfg = TAB_CONFIG[tab] || TAB_CONFIG.all;
-    if (append) setLoadingMore(true);
-    else setLoading(true);
-    setError('');
+  const loadFeed = useCallback(
+    async (targetPage, append, tab, searchQuery) => {
+      const reqId = ++requestIdRef.current;
+      const cfg = TAB_CONFIG[tab] || TAB_CONFIG.all;
+      const hasExistingPosts = postsRef.current.length > 0;
 
-    try {
-      const data = await api.getFeed({
-        page: targetPage,
-        limit: PAGE_SIZE,
-        filter: cfg.filter,
-        sort: cfg.sort,
-        search: searchQuery,
-      });
+      if (append) {
+        setLoadingMore(true);
+      } else if (tab === 'all' && !searchQuery && hasExistingPosts) {
+        // Stale-while-revalidate: keep cached posts visible while refreshing quietly.
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError('');
 
-      setPosts((prev) => {
-        const merged = append ? [...prev, ...data.posts] : data.posts;
-        
-        return merged.filter((p, i) => merged.findIndex((x) => x.id === p.id) === i);
-      });
-      setPage(targetPage);
-      setTotal(data.total ?? data.posts.length);
-      setHasMore(Boolean(data.hasMore));
-      if (data.stats) setStats(data.stats);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-      setLoadingMore(false);
-    }
-  }, []);
+      try {
+        const data = await api.getFeed({
+          page: targetPage,
+          limit: PAGE_SIZE,
+          filter: cfg.filter,
+          sort: cfg.sort,
+          search: searchQuery,
+        });
+
+        // Ignore stale responses if the user switched tabs or typed again mid-request.
+        if (reqId !== requestIdRef.current) return;
+
+        setPosts((prev) => {
+          const merged = append ? [...prev, ...data.posts] : data.posts;
+          // Deduplicate by id in case new posts arrived between pages.
+          return merged.filter((p, i) => merged.findIndex((x) => x.id === p.id) === i);
+        });
+        setPage(targetPage);
+        setTotal(data.total ?? data.posts.length);
+        setHasMore(Boolean(data.hasMore));
+        if (data.stats) setStats(data.stats);
+
+        // Cache first page of the default feed for instant reloads.
+        if (targetPage === 1 && !append && tab === 'all' && !searchQuery) {
+          writeFeedCache(user?.id, {
+            posts: data.posts,
+            total: data.total ?? data.posts.length,
+            hasMore: Boolean(data.hasMore),
+            stats: data.stats || EMPTY_STATS,
+          });
+        }
+      } catch (err) {
+        if (reqId !== requestIdRef.current) return;
+        setError(err.message);
+      } finally {
+        if (reqId === requestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [user?.id]
+  );
 
   useEffect(() => {
     loadFeed(1, false, activeTab, debouncedSearch);
@@ -95,17 +158,26 @@ export default function Feed() {
   };
 
   const handleCreated = (newPost) => {
-    
-    setStats((prev) => ({
-      ...prev,
-      totalPosts: prev.totalPosts + 1,
-      userPosts: prev.userPosts + 1,
-    }));
+    const nextStats = {
+      ...stats,
+      totalPosts: stats.totalPosts + 1,
+      userPosts: stats.userPosts + 1,
+    };
+    setStats(nextStats);
 
     if (activeTab === 'all' || activeTab === 'mine' || (activeTab === 'popular' && !debouncedSearch)) {
       if (!debouncedSearch) {
-        setPosts((prev) => [newPost, ...prev]);
+        const nextPosts = [newPost, ...posts];
+        setPosts(nextPosts);
         setTotal((prev) => prev + 1);
+        if (activeTab === 'all') {
+          writeFeedCache(user?.id, {
+            posts: nextPosts.slice(0, PAGE_SIZE),
+            total: total + 1,
+            hasMore,
+            stats: nextStats,
+          });
+        }
       } else {
         loadFeed(1, false, activeTab, debouncedSearch);
       }
@@ -119,51 +191,73 @@ export default function Feed() {
     (updatedPost) => {
       setPosts((prev) => {
         const previous = prev.find((p) => p.id === updatedPost.id);
+        let nextStats = stats;
         if (previous) {
           const likeDiff = (updatedPost.likes?.length || 0) - (previous.likes?.length || 0);
           const commentDiff = (updatedPost.comments?.length || 0) - (previous.comments?.length || 0);
           const isMine = previous.author === user?.id || previous.authorName === user?.username;
 
           if (likeDiff !== 0 || commentDiff !== 0) {
-            setStats((s) => ({
-              ...s,
-              totalLikes: Math.max(0, s.totalLikes + likeDiff),
-              totalComments: Math.max(0, s.totalComments + commentDiff),
+            nextStats = {
+              ...stats,
+              totalLikes: Math.max(0, stats.totalLikes + likeDiff),
+              totalComments: Math.max(0, stats.totalComments + commentDiff),
               userLikesReceived: isMine
-                ? Math.max(0, s.userLikesReceived + likeDiff)
-                : s.userLikesReceived,
-            }));
+                ? Math.max(0, stats.userLikesReceived + likeDiff)
+                : stats.userLikesReceived,
+            };
+            setStats(nextStats);
           }
         }
-        return prev.map((p) => (p.id === updatedPost.id ? updatedPost : p));
+        const nextPosts = prev.map((p) => (p.id === updatedPost.id ? updatedPost : p));
+        if (activeTab === 'all' && !debouncedSearch) {
+          writeFeedCache(user?.id, {
+            posts: nextPosts.slice(0, PAGE_SIZE),
+            total,
+            hasMore,
+            stats: nextStats,
+          });
+        }
+        return nextPosts;
       });
     },
-    [user]
+    [activeTab, debouncedSearch, hasMore, stats, total, user]
   );
 
   const handleDeleted = useCallback(
     (id) => {
       setPosts((prev) => {
         const target = prev.find((p) => p.id === id);
+        let nextStats = stats;
         if (target) {
           const likeCount = target.likes?.length || 0;
           const commentCount = target.comments?.length || 0;
           const isMine = target.author === user?.id || target.authorName === user?.username;
-          setStats((s) => ({
-            totalPosts: Math.max(0, s.totalPosts - 1),
-            totalLikes: Math.max(0, s.totalLikes - likeCount),
-            totalComments: Math.max(0, s.totalComments - commentCount),
-            userPosts: isMine ? Math.max(0, s.userPosts - 1) : s.userPosts,
+          nextStats = {
+            totalPosts: Math.max(0, stats.totalPosts - 1),
+            totalLikes: Math.max(0, stats.totalLikes - likeCount),
+            totalComments: Math.max(0, stats.totalComments - commentCount),
+            userPosts: isMine ? Math.max(0, stats.userPosts - 1) : stats.userPosts,
             userLikesReceived: isMine
-              ? Math.max(0, s.userLikesReceived - likeCount)
-              : s.userLikesReceived,
-          }));
+              ? Math.max(0, stats.userLikesReceived - likeCount)
+              : stats.userLikesReceived,
+          };
+          setStats(nextStats);
         }
-        return prev.filter((p) => p.id !== id);
+        const nextPosts = prev.filter((p) => p.id !== id);
+        if (activeTab === 'all' && !debouncedSearch) {
+          writeFeedCache(user?.id, {
+            posts: nextPosts.slice(0, PAGE_SIZE),
+            total: Math.max(0, total - 1),
+            hasMore,
+            stats: nextStats,
+          });
+        }
+        return nextPosts;
       });
       setTotal((prev) => Math.max(0, prev - 1));
     },
-    [user]
+    [activeTab, debouncedSearch, hasMore, stats, total, user]
   );
 
   const cfg = TAB_CONFIG[activeTab] || TAB_CONFIG.all;
@@ -180,7 +274,7 @@ export default function Feed() {
       onFocusComposer={handleFocusComposer}
       stats={stats}
     >
-      
+      {/* Mobile Search Bar */}
       <div className="mobile-search-wrap">
         <span className="topbar-search-icon">
           <IconSearch size={16} />
@@ -204,10 +298,10 @@ export default function Feed() {
         )}
       </div>
 
-      
+      {/* Create Post Composer */}
       <CreatePost onCreated={handleCreated} inputRef={composerInputRef} />
 
-      
+      {/* Segmented Feed Tabs (TaskPlanet Social style) */}
       <div className="feed-tabs-bar">
         <div className="segmented-tabs" role="tablist" aria-label="Feed view">
           <button
@@ -239,11 +333,13 @@ export default function Feed() {
           </button>
         </div>
 
-        {!loading && total > 0 && (
+        {refreshing ? (
+          <span className="feed-count-chip">Updating…</span>
+        ) : !loading && total > 0 ? (
           <span className="feed-count-chip">
             {total} {total === 1 ? 'post' : 'posts'}
           </span>
-        )}
+        ) : null}
       </div>
 
       {debouncedSearch && (

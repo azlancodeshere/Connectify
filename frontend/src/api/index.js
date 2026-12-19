@@ -53,7 +53,9 @@ async function request(path, { method = 'GET', body, auth = false, optionalAuth 
   }
 
   if (!response.ok || payload.success === false) {
-    throw new Error(payload.message || `Request failed (${response.status})`);
+    const err = new Error(payload.message || `Request failed (${response.status})`);
+    err.status = response.status;
+    throw err;
   }
   return payload.data;
 }
@@ -65,7 +67,7 @@ export const api = {
   me: () => request('/auth/me', { auth: true }),
 
   
-  getFeed: ({ page = 1, limit = 10, filter = 'all', sort = 'latest', search = '' } = {}) => {
+  getFeed: ({ page = 1, limit = 6, filter = 'all', sort = 'latest', search = '' } = {}) => {
     const params = new URLSearchParams({
       page: String(page),
       limit: String(limit),

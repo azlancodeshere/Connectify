@@ -3,13 +3,17 @@ import { api, tokenStore, userStore } from '../api';
 
 const AuthContext = createContext(null);
 
+const FEED_CACHE_KEY = 'connectify_feed_cache_v1';
 
-
-
-
+/**
+ * Auth provider with instant hydration:
+ * When both a token and cached user exist in localStorage, we render the app
+ * immediately (no blocking spinner) and validate the session in the background
+ * in parallel with the initial feed request.
+ */
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => userStore.get());
-  const [loading, setLoading] = useState(Boolean(tokenStore.get()));
+  const [loading, setLoading] = useState(() => Boolean(tokenStore.get() && !userStore.get()));
 
   useEffect(() => {
     let active = true;
@@ -25,11 +29,19 @@ export function AuthProvider({ children }) {
         setUser(fresh);
         userStore.set(fresh);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return;
-        tokenStore.clear();
-        userStore.clear();
-        setUser(null);
+        // Only sign out when the server explicitly rejects the token (401/404).
+        if (err.status === 401 || err.status === 404) {
+          tokenStore.clear();
+          userStore.clear();
+          try {
+            sessionStorage.removeItem(FEED_CACHE_KEY);
+          } catch {
+            // ignore storage errors
+          }
+          setUser(null);
+        }
       })
       .finally(() => active && setLoading(false));
 
@@ -65,6 +77,11 @@ export function AuthProvider({ children }) {
   const logout = useCallback(() => {
     tokenStore.clear();
     userStore.clear();
+    try {
+      sessionStorage.removeItem(FEED_CACHE_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setUser(null);
   }, []);
 
