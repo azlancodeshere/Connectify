@@ -36,7 +36,7 @@ export function AuthProvider({ children }) {
           tokenStore.clear();
           userStore.clear();
           try {
-            sessionStorage.removeItem(FEED_CACHE_KEY);
+            localStorage.removeItem(FEED_CACHE_KEY);
           } catch {
             // ignore storage errors
           }
@@ -78,7 +78,7 @@ export function AuthProvider({ children }) {
     tokenStore.clear();
     userStore.clear();
     try {
-      sessionStorage.removeItem(FEED_CACHE_KEY);
+      localStorage.removeItem(FEED_CACHE_KEY);
     } catch {
       // ignore storage errors
     }

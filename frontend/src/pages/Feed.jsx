@@ -34,7 +34,7 @@ const TAB_CONFIG = {
 
 function readFeedCache(userId) {
   try {
-    const raw = sessionStorage.getItem(FEED_CACHE_KEY);
+    const raw = localStorage.getItem(FEED_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || parsed.userId !== userId || !Array.isArray(parsed.posts)) return null;
@@ -46,12 +46,12 @@ function readFeedCache(userId) {
 
 function writeFeedCache(userId, payload) {
   try {
-    sessionStorage.setItem(
+    localStorage.setItem(
       FEED_CACHE_KEY,
       JSON.stringify({ userId, ...payload, savedAt: Date.now() })
     );
   } catch {
-    // Ignore storage quota errors (e.g. if posts contain very large base64 images).
+    // Ignore storage quota errors.
   }
 }
 

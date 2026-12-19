@@ -9,6 +9,13 @@ const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').r
 const TOKEN_KEY = 'connectify_token';
 const USER_KEY = 'connectify_user';
 
+/** Resolves backend-relative image URLs (e.g. /posts/:id/image) against VITE_API_URL. */
+export function resolveImageUrl(src) {
+  if (!src) return '';
+  if (/^(https?:\/\/|data:)/i.test(src)) return src;
+  return `${BASE_URL}${src.startsWith('/') ? '' : '/'}${src}`;
+}
+
 export const tokenStore = {
   get: () => localStorage.getItem(TOKEN_KEY),
   set: (token) => localStorage.setItem(TOKEN_KEY, token),

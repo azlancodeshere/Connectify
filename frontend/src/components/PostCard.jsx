@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api } from '../api';
+import { api, resolveImageUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from './Toast';
 import Modal from './Modal';
@@ -97,15 +97,35 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
   const handleComment = async (e) => {
     e.preventDefault();
     const clean = commentText.trim();
-    if (!clean || commentBusy) return;
+    if (!clean || commentBusy || !user) return;
 
+    // Optimistic append so the comment appears immediately in the UI.
+    const previousPost = post;
+    const tempId = `temp-${Date.now()}`;
+    const optimisticComment = {
+      _id: tempId,
+      user: user.username,
+      userAvatarColor: user.avatarColor,
+      text: clean,
+      createdAt: new Date().toISOString(),
+      _pending: true,
+    };
+    const optimisticComments = [...comments, optimisticComment];
+    onUpdated?.({
+      ...post,
+      comments: optimisticComments,
+      commentCount: optimisticComments.length,
+    });
+    setCommentText('');
+    setShowComments(true);
     setCommentBusy(true);
+
     try {
       const { post: updated } = await api.addComment(post.id, clean);
       onUpdated?.(updated);
-      setCommentText('');
-      setShowComments(true);
     } catch (err) {
+      onUpdated?.(previousPost);
+      setCommentText(clean);
       toast.error(err.message);
     } finally {
       setCommentBusy(false);
@@ -113,11 +133,16 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
   };
 
   const handleDeleteComment = async (commentId) => {
+    const previousPost = post;
+    const nextComments = comments.filter((c) => c._id !== commentId);
+    onUpdated?.({ ...post, comments: nextComments, commentCount: nextComments.length });
+
     try {
       const { post: updated } = await api.deleteComment(post.id, commentId);
       onUpdated?.(updated);
       toast.info('Comment removed');
     } catch (err) {
+      onUpdated?.(previousPost);
       toast.error(err.message);
     }
   };
@@ -198,7 +223,13 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
               if (e.key === 'Enter' || e.key === ' ') setLightboxOpen(true);
             }}
           >
-            <img className="post-image" src={post.image} alt="Post attachment" loading="lazy" />
+            <img
+              className="post-image"
+              src={resolveImageUrl(post.image)}
+              alt="Post attachment"
+              loading="lazy"
+              decoding="async"
+            />
           </div>
         )}
 
@@ -279,8 +310,8 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
                           <span className="comment-text">{c.text}</span>
                         </div>
                         <div className="comment-meta-row">
-                          <span>{timeAgo(c.createdAt)}</span>
-                          {canDelete && c._id && (
+                          <span>{c._pending ? 'Sending…' : timeAgo(c.createdAt)}</span>
+                          {canDelete && c._id && !c._pending && (
                             <button
                               type="button"
                               className="comment-delete-link"
@@ -390,7 +421,11 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
           title={`${post.authorName}'s photo`}
           size="lg"
         >
-          <img className="lightbox-img" src={post.image} alt="Full size post attachment" />
+          <img
+            className="lightbox-img"
+            src={resolveImageUrl(post.image)}
+            alt="Full size post attachment"
+          />
         </Modal>
       )}
     </>
