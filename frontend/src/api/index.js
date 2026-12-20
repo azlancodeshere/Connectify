@@ -10,6 +10,9 @@ const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').r
 const TOKEN_KEY = 'connectify_token';
 const USER_KEY = 'connectify_user';
 
+/** localStorage key for the cached first-page feed — shared by Feed and logout. */
+export const FEED_CACHE_KEY = 'connectify_feed_cache_v1';
+
 /** Resolves backend-relative image URLs (e.g. /posts/:id/image) against VITE_API_URL. */
 export function resolveImageUrl(src) {
   if (!src) return '';

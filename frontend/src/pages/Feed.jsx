@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../api';
+import { api, FEED_CACHE_KEY } from '../api';
 import { useAuth } from '../context/AuthContext';
 import Layout from '../components/Layout';
 import CreatePost from '../components/CreatePost';
@@ -15,7 +15,6 @@ import {
 } from '../components/Icons';
 
 const PAGE_SIZE = 6;
-const FEED_CACHE_KEY = 'connectify_feed_cache_v1';
 
 const EMPTY_STATS = {
   totalPosts: 0,

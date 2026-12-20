@@ -1,9 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { api, tokenStore, userStore } from '../api';
+import { api, tokenStore, userStore, FEED_CACHE_KEY } from '../api';
 
 const AuthContext = createContext(null);
-
-const FEED_CACHE_KEY = 'connectify_feed_cache_v1';
 
 /**
  * Auth provider with instant hydration:
