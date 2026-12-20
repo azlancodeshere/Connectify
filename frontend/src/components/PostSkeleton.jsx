@@ -1,6 +1,10 @@
 
 
 
+/**
+ * Shimmering placeholder card shown while the first page of the feed loads.
+ * @returns {JSX.Element}
+ */
 export default function PostSkeleton() {
   return (
     <div className="card post-card skeleton-card" aria-hidden="true">

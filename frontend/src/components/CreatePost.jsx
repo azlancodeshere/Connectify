@@ -8,6 +8,7 @@ const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION = 1200;
 const MAX_TEXT_LENGTH = 5000;
 
+/** Formats a byte count as a human-readable size ("1.4 MB"). @param {number} bytes */
 function formatBytes(bytes) {
   if (!bytes) return '';
   if (bytes < 1024) return `${bytes} B`;
@@ -15,14 +16,20 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Estimates decoded byte size of a base64 data URL without decoding it. @param {string} dataUrl */
 function approxDataUrlBytes(dataUrl) {
   const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
   return Math.floor((base64.length * 3) / 4);
 }
 
+
 /**
  * Resizes and compresses non-GIF images client-side using an offscreen canvas.
  * Shrinks multi-MB photos down to ~60-180 KB so uploads and feed reloads are fast.
+ *
+ * @param {string} dataUrl - Original image as a base64 data URL.
+ * @param {string} fileType - MIME type (e.g. "image/jpeg").
+ * @returns {Promise<string>} Compressed data URL, or the original if smaller/failed.
  */
 function compressImageDataUrl(dataUrl, fileType) {
   if (fileType === 'image/gif') return Promise.resolve(dataUrl);
@@ -61,6 +68,13 @@ function compressImageDataUrl(dataUrl, fileType) {
   });
 }
 
+/**
+ * Post composer: write text, attach an image (file upload, drag-and-drop, or
+ * external URL), and publish to the feed. Handles client-side validation,
+ * compression, and the Ctrl/Cmd+Enter shortcut.
+ * @param {{ onCreated?: Function, inputRef?: React.RefObject }} props - onCreated receives the new post; inputRef lets the parent focus the textarea.
+ * @returns {JSX.Element}
+ */
 export default function CreatePost({ onCreated, inputRef }) {
   const { user } = useAuth();
   const toast = useToast();
@@ -75,6 +89,11 @@ export default function CreatePost({ onCreated, inputRef }) {
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef(null);
 
+  
+   * Validates and reads an image File into a compressed data URL.
+   * Rejects non-images and files over 4 MB with a friendly error.
+   * @param {File} [file]
+   
   const readImageFile = (file) => {
     setError('');
     if (!file) return;
@@ -102,6 +121,7 @@ export default function CreatePost({ onCreated, inputRef }) {
     reader.readAsDataURL(file);
   };
 
+  /** Removes the attached image and resets the hidden file input. */
   const clearImage = () => {
     setImage('');
     setImageLabel('');
@@ -109,6 +129,7 @@ export default function CreatePost({ onCreated, inputRef }) {
     if (fileRef.current) fileRef.current.value = '';
   };
 
+  /** Validates the pasted image URL and attaches it as the post's image. */
   const applyImageUrl = () => {
     const trimmed = urlDraft.trim();
     if (!trimmed) {
@@ -125,6 +146,7 @@ export default function CreatePost({ onCreated, inputRef }) {
     setShowUrlInput(false);
   };
 
+  /** Handles a dropped file from drag-and-drop onto the composer. */
   const handleDrop = (e) => {
     e.preventDefault();
     setDragOver(false);
@@ -132,6 +154,11 @@ export default function CreatePost({ onCreated, inputRef }) {
     if (file) readImageFile(file);
   };
 
+  /**
+   * Publishes the post to the API, clears the composer on success, and
+   * notifies the parent so the feed can prepend it optimistically.
+   * @param {Event} [e]
+   */
   const handleSubmit = async (e) => {
     e?.preventDefault();
     const cleanText = text.trim();
@@ -156,6 +183,7 @@ export default function CreatePost({ onCreated, inputRef }) {
     }
   };
 
+  /** Ctrl/Cmd + Enter shortcut to submit the composer from the keyboard. */
   const handleKeyDown = (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !submitting) {
       handleSubmit(e);

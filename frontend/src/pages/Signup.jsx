@@ -5,6 +5,11 @@ import { useTheme } from '../context/ThemeContext';
 import AuthShowcase from '../components/AuthShowcase';
 import { IconEye, IconEyeOff, IconMoon, IconSun } from '../components/Icons';
 
+/**
+ * Signup page: validates username/password rules client-side, then creates
+ * the account via useAuth().signup() and lands on the feed.
+ * @returns {JSX.Element}
+ */
 export default function Signup() {
   const { signup } = useAuth();
   const { isDark, toggleTheme } = useTheme();
@@ -13,11 +18,17 @@ export default function Signup() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  /** Updates a single form field by name and clears any stale error. */
   const handleChange = (e) => {
     setForm({ ...form, [e.target.name]: e.target.value });
     if (error) setError('');
   };
 
+  /**
+   * Client-side validation (username length/charset, password length), then
+   * account creation. Errors render inline; success persists the session.
+   * @param {Event} e - Form submit event.
+   */
   const handleSubmit = async (e) => {
     e.preventDefault();
     const cleanName = form.username.trim();

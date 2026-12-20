@@ -36,10 +36,17 @@ const userCache = new Map(); // userId -> { data, expiresAt }
 const feedCache = new Map(); // cacheKey -> { data, expiresAt }
 const imageCache = new Map(); // postId -> { mime, buffer }
 
+/** Clears the in-memory feed cache — called after every write (post/like/comment). */
 function invalidateFeedCache() {
   feedCache.clear();
 }
 
+/**
+ * Stores a decoded image buffer in the LRU image cache (evicts oldest when full).
+ * @param {string} postId
+ * @param {string} mime - e.g. "image/webp"
+ * @param {Buffer} buffer
+ */
 function cacheImage(postId, mime, buffer) {
   if (imageCache.size >= MAX_IMAGE_CACHE_ITEMS) {
     const oldestKey = imageCache.keys().next().value;
@@ -48,6 +55,11 @@ function cacheImage(postId, mime, buffer) {
   imageCache.set(postId, { mime, buffer });
 }
 
+/**
+ * Validates a post image reference: either an http(s) URL or a base64 data URL.
+ * @param {string} value
+ * @returns {boolean}
+ */
 function isValidImage(value) {
   if (/^https?:\/\/\S+$/i.test(value)) return true;
   if (ALLOWED_DATA_IMAGE_PREFIX.test(value)) {
@@ -57,9 +69,17 @@ function isValidImage(value) {
   return false;
 }
 
+/** Escapes regex metacharacters so user input can be safely embedded in a RegExp. */
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Checks whether a value is a valid MongoDB ObjectId string. */
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
+/**
+ * Decodes a base64 data URL into its MIME type and raw bytes.
+ * @param {string} dataUrl - e.g. "data:image/png;base64,iVBOR..."
+ * @returns {{ mime: string, buffer: Buffer }|null} null when malformed.
+ */
 function parseDataImage(dataUrl) {
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx <= 0) return null;
@@ -70,6 +90,12 @@ function parseDataImage(dataUrl) {
   return { mime: mimeMatch[1].toLowerCase(), buffer };
 }
 
+/**
+ * Resolves the requesting user (id + display fields), served from a short-lived
+ * cache to avoid a DB round-trip on every authenticated request.
+ * @param {import('express').Request} req - Must carry `req.user.id` (set by auth middleware).
+ * @returns {Promise<{ _id: object, username: string, avatarColor: string }|null>}
+ */
 async function currentUser(req) {
   const id = req.user?.id;
   if (!id || !isValidId(id)) return null;
@@ -86,6 +112,14 @@ async function currentUser(req) {
   return user;
 }
 
+/**
+ * Converts a post's raw image field into what the API returns:
+ * base64 blobs become a streamable `/posts/:id/image` URL, http(s) URLs pass through.
+ * @param {string} rawImage
+ * @param {string} id - Post id (used to build the image endpoint URL).
+ * @param {Date|string} createdAt - Cache-busting version query.
+ * @returns {string}
+ */
 function formatImageRef(rawImage, id, createdAt) {
   if (!rawImage) return '';
   if (rawImage === DATA_IMAGE_MARKER || rawImage.startsWith('data:image/')) {
@@ -95,6 +129,12 @@ function formatImageRef(rawImage, id, createdAt) {
   return rawImage;
 }
 
+/**
+ * Normalizes a post document into the JSON shape returned by the API,
+ * adding derived `likeCount`/`commentCount` and a safe image reference.
+ * @param {Record<string, any>} doc - Lean/aggregated post document.
+ * @returns {Record<string, any>}
+ */
 function formatPostDoc(doc) {
   const id = doc._id.toString();
   const likes = Array.isArray(doc.likes) ? doc.likes : [];
@@ -115,11 +155,22 @@ function formatPostDoc(doc) {
   };
 }
 
+/**
+ * Convenience wrapper around formatPostDoc for Mongoose documents.
+ * @param {import('mongoose').Document|Record<string, any>} post
+ * @returns {Record<string, any>}
+ */
 function formatPostSummary(post) {
   const raw = post.toObject ? post.toObject() : post;
   return formatPostDoc(raw);
 }
 
+/**
+ * Aggregates community + personal stats in a single database round-trip:
+ * totals for all posts, plus the signed-in user's posts/likes received.
+ * @param {{ _id: object }|null} user - Authenticated user, or null for guests.
+ * @returns {Promise<{ totalPosts: number, totalLikes: number, totalComments: number, userPosts: number, userLikesReceived: number }>}
+ */
 async function computeFeedStats(user) {
   const globalStages = [
     {
@@ -374,6 +425,7 @@ async function getPostImage(req, res) {
 
 /**
  * GET /api/posts/:id
+ * Fetches a single post by id using the lightweight feed projection.
  */
 async function getPostById(req, res) {
   try {
@@ -510,6 +562,7 @@ async function addComment(req, res) {
 
 /**
  * DELETE /api/posts/:id/comment/:commentId
+ * Removes a comment; allowed for the comment author or the post owner.
  */
 async function deleteComment(req, res) {
   try {
@@ -564,6 +617,7 @@ async function deleteComment(req, res) {
 
 /**
  * DELETE /api/posts/:id
+ * Deletes a post; only the author may delete it. Also evicts its cached image.
  */
 async function deletePost(req, res) {
   try {

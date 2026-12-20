@@ -5,6 +5,7 @@
 
 
 
+// Central API base URL — VITE_API_URL is baked in at build time by Vercel.
 const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/$/, '');
 const TOKEN_KEY = 'connectify_token';
 const USER_KEY = 'connectify_user';
@@ -16,12 +17,14 @@ export function resolveImageUrl(src) {
   return `${BASE_URL}${src.startsWith('/') ? '' : '/'}${src}`;
 }
 
+/** localStorage wrapper for the JWT (read/write/clear with safe defaults). */
 export const tokenStore = {
   get: () => localStorage.getItem(TOKEN_KEY),
   set: (token) => localStorage.setItem(TOKEN_KEY, token),
   clear: () => localStorage.removeItem(TOKEN_KEY),
 };
 
+/** localStorage wrapper for the cached user profile (tolerates corrupt JSON). */
 export const userStore = {
   get() {
     try {
@@ -34,6 +37,16 @@ export const userStore = {
   clear: () => localStorage.removeItem(USER_KEY),
 };
 
+/**
+ * Shared fetch wrapper: builds the request, attaches the JWT when required,
+ * parses the `{ success, data }` envelope, and throws a readable Error on failure.
+ * @param {string} path - API path relative to BASE_URL (e.g. "/auth/login").
+ * @param {{ method?: string, body?: any, auth?: boolean, optionalAuth?: boolean }} [options]
+ *   - auth: attach token and require it
+ *   - optionalAuth: attach token when present (public endpoints)
+ * @returns {Promise<any>} The `data` field of the JSON response.
+ * @throws {Error} With `.status` set to the HTTP status on API errors.
+ */
 async function request(path, { method = 'GET', body, auth = false, optionalAuth = false } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (auth || optionalAuth) {
@@ -67,6 +80,10 @@ async function request(path, { method = 'GET', body, auth = false, optionalAuth 
   return payload.data;
 }
 
+/**
+ * Typed API surface — one method per backend endpoint.
+ * Every method resolves to the response's `data` payload or throws an Error.
+ */
 export const api = {
   
   signup: (data) => request('/auth/signup', { method: 'POST', body: data }),

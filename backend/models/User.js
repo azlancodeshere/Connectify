@@ -4,6 +4,11 @@ const mongoose = require('mongoose');
 
 
 
+/**
+ * User schema (`users` collection).
+ * Passwords are bcrypt-hashed before save and excluded from queries by default
+ * (`select: false`) so they never leak into API responses.
+ */
 const userSchema = new mongoose.Schema(
   {
     username: {
@@ -37,6 +42,7 @@ const userSchema = new mongoose.Schema(
 );
 
 
+// Strip sensitive/internal fields whenever a user document is serialized.
 userSchema.set('toJSON', {
   transform(_doc, ret) {
     ret.id = ret._id.toString();

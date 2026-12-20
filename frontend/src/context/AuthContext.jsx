@@ -50,12 +50,22 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
+  /**
+   * Persists a fresh session (token + user) to localStorage and state.
+   * Shared by signup and login so both flows stay identical.
+   * @param {{ token: string, user: object }} data - Response from signup/login.
+   */
   const persistSession = useCallback((data) => {
     tokenStore.set(data.token);
     userStore.set(data.user);
     setUser(data.user);
   }, []);
 
+  /**
+   * Creates a new account and logs the user in immediately.
+   * @param {{ username: string, email: string, password: string }} values
+   * @returns {Promise<object>} The created user.
+   */
   const signup = useCallback(
     async (values) => {
       const data = await api.signup(values);
@@ -65,6 +75,11 @@ export function AuthProvider({ children }) {
     [persistSession]
   );
 
+  /**
+   * Logs in with email + password and persists the session.
+   * @param {{ email: string, password: string }} values
+   * @returns {Promise<object>} The authenticated user.
+   */
   const login = useCallback(
     async (values) => {
       const data = await api.login(values);
@@ -74,6 +89,7 @@ export function AuthProvider({ children }) {
     [persistSession]
   );
 
+  /** Clears the token, cached user, and feed cache, then signs out locally. */
   const logout = useCallback(() => {
     tokenStore.clear();
     userStore.clear();
@@ -93,6 +109,11 @@ export function AuthProvider({ children }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
+/**
+ * Access the auth session anywhere in the tree.
+ * @returns {{ user: object|null, loading: boolean, signup: Function, login: Function, logout: Function, isAuthenticated: boolean }}
+ * @throws {Error} When used outside <AuthProvider>.
+ */
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used inside <AuthProvider>');

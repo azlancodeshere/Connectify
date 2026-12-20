@@ -21,6 +21,12 @@ import {
 
 
 
+/**
+ * App shell: top bar (brand, search, theme toggle, logout), left sidebar
+ * (profile card + feed filters), main content area, right widgets, and the
+ * mobile bottom navigation.
+ * @param {{ children: any, activeTab: string, onTabChange: Function, search: string, onSearchChange: Function, onFocusComposer: Function, stats: object }} props
+ */
 export default function Layout({
   children,
   activeTab = 'all',

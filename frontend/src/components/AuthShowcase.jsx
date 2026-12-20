@@ -4,6 +4,11 @@ import { IconCheck, IconComment, IconHeart, IconSparkles } from './Icons';
 
 
 
+/**
+ * Brand/marketing hero panel shown beside the login and signup forms —
+ * split-panel showcase with a sample post preview and feature list.
+ * @returns {JSX.Element}
+ */
 export default function AuthShowcase() {
   return (
     <aside className="auth-hero" aria-label="About Connectify">

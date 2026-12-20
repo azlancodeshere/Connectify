@@ -13,12 +13,24 @@ import {
 
 const COLOR_PALETTE = ['#2563eb', '#4f46e5', '#0891b2', '#059669', '#7c3aed', '#e11d48', '#ea580c'];
 
+/**
+ * Deterministic avatar color for a name — same input always maps to the
+ * same palette entry (used as a fallback when no stored color exists).
+ * @param {string} name
+ * @returns {string} Hex color.
+ */
 function colorForName(name = '') {
   let hash = 0;
   for (let i = 0; i < name.length; i += 1) hash = (hash * 31 + name.charCodeAt(i)) | 0;
   return COLOR_PALETTE[Math.abs(hash) % COLOR_PALETTE.length];
 }
 
+/**
+ * Relative timestamp ("just now", "5m ago", "3h ago", …) falling back to
+ * a short date for anything older than a week.
+ * @param {string} iso - ISO date string.
+ * @returns {string}
+ */
 function timeAgo(iso) {
   const seconds = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
   if (seconds < 45) return 'just now';
@@ -28,6 +40,13 @@ function timeAgo(iso) {
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+/**
+ * Builds the "Liked by X, Y and 2 others" line, listing the current user as
+ * "You" first when they've liked the post.
+ * @param {string[]} likes - Usernames who liked the post.
+ * @param {string} [currentUsername] - Signed-in user's name.
+ * @returns {string} Empty string when there are no likes.
+ */
 function formatLikesSummary(likes = [], currentUsername) {
   if (likes.length === 0) return '';
   const ordered = currentUsername && likes.includes(currentUsername)
@@ -45,6 +64,13 @@ function formatLikesSummary(likes = [], currentUsername) {
 
 
 
+/**
+ * A single post card: author header, text/image body, like/comment/share
+ * actions, expandable comment thread, and the "Liked by" / delete / lightbox
+ * modals. All mutations update optimistically via onUpdated/onDeleted.
+ * @param {{ post: object, onUpdated?: Function, onDeleted?: Function }} props
+ * @returns {JSX.Element}
+ */
 export default function PostCard({ post, onUpdated, onDeleted }) {
   const { user } = useAuth();
   const toast = useToast();
@@ -65,6 +91,10 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
   const isOwner = post.author === user?.id || post.authorName === user?.username;
   const authorInitial = post.authorName?.charAt(0).toUpperCase() || '?';
 
+  /**
+   * Optimistically toggles the like locally, then syncs with the server
+   * (rolling back and toasting an error if the request fails).
+   */
   const handleLike = async () => {
     if (likeInFlight || !user) return;
 
@@ -94,6 +124,11 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
     }
   };
 
+  /**
+   * Submits a new comment: appends it optimistically as "Sending…", then
+   * replaces it with the server's copy (or rolls back on error).
+   * @param {Event} e - Form submit event.
+   */
   const handleComment = async (e) => {
     e.preventDefault();
     const clean = commentText.trim();
@@ -132,6 +167,11 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
     }
   };
 
+  /**
+   * Optimistically removes a comment, then deletes it on the server
+   * (restoring it if the request fails).
+   * @param {string} commentId
+   */
   const handleDeleteComment = async (commentId) => {
     const previousPost = post;
     const nextComments = comments.filter((c) => c._id !== commentId);
@@ -147,6 +187,7 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
     }
   };
 
+  /** Confirms and performs post deletion, then notifies the parent via onDeleted. */
   const handleConfirmDelete = async () => {
     setDeleting(true);
     try {
@@ -160,6 +201,7 @@ export default function PostCard({ post, onUpdated, onDeleted }) {
     }
   };
 
+  /** Copies a shareable link for this post to the clipboard. */
   const handleShare = async () => {
     const shareUrl = `${window.location.origin}/?post=${post.id}`;
     try {

@@ -23,6 +23,11 @@ const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
   .filter(Boolean);
 
 // Supports exact origins and simple '*' wildcards (e.g. https://*.vercel.app).
+/**
+ * Checks a request origin against the CLIENT_ORIGIN allow-list.
+ * @param {string|undefined} origin - Origin header of the incoming request.
+ * @returns {boolean} true when CORS may proceed (non-browser requests always pass).
+ */
 function isOriginAllowed(origin) {
   if (!origin) return true;
   const clean = origin.replace(/\/$/, '');
@@ -51,6 +56,7 @@ app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 
 // Lightweight zero-dependency gzip compression for JSON payloads >= 1 KB.
+// Wraps res.json so only large responses are compressed (saves Render bandwidth).
 app.use((req, res, next) => {
   const acceptEncoding = req.headers['accept-encoding'] || '';
   if (!acceptEncoding.includes('gzip')) return next();
@@ -119,6 +125,7 @@ app.use((err, _req, res, _next) => {
 });
 
 
+// Startup: connect to MongoDB first, then start listening for requests.
 connectDb().then(() => {
   app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
 });

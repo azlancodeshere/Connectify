@@ -4,6 +4,11 @@ import { IconClose } from './Icons';
 
 
 
+/**
+ * Accessible modal dialog: closes on Escape or backdrop click and locks
+ * body scroll while open.
+ * @param {{ open: boolean, onClose?: Function, title?: string, children: any, size?: 'sm'|'lg' }} props
+ */
 export default function Modal({ open, onClose, title, children, size = 'sm' }) {
   useEffect(() => {
     if (!open) return undefined;

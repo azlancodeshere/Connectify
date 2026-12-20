@@ -15,6 +15,11 @@ const AVATAR_PALETTE = [
 
 
 
+
+ // Picks a deterministic avatar color from the username, so the same user
+ //always gets the same color across sessions and devices.
+ 
+ 
 function avatarColorFor(username) {
   let hash = 0;
   for (let i = 0; i < username.length; i += 1) {
@@ -23,7 +28,10 @@ function avatarColorFor(username) {
   return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
 }
 
+// Basic email format check (non-whitespace local@domain.tld). 
 const emailOk = (value) => /^\S+@\S+\.\S+$/.test(String(value || '').trim());
+
+/// Escapes regex metacharacters so user input can be safely embedded in a RegExp. 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 
@@ -31,6 +39,10 @@ const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 
 
+
+ // Validates credentials, ensures email/username uniqueness, hashes the
+ // password with bcrypt, creates the user, and returns a signed JWT.
+ 
 async function signup(req, res) {
   try {
     const { username, email, password } = req.body || {};
@@ -110,6 +122,10 @@ async function signup(req, res) {
 
 
 
+/**
+ * POST /api/auth/login
+ * Verifies email + password against the stored bcrypt hash and returns a JWT.
+ */
 async function login(req, res) {
   try {
     const { email, password } = req.body || {};
@@ -146,6 +162,10 @@ async function login(req, res) {
 
 
 
+/**
+ * GET /api/auth/me (protected)
+ * Returns the authenticated user's profile for session hydration on the client.
+ */
 async function getMe(req, res) {
   try {
     const user = await User.findById(req.user.id);

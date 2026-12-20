@@ -6,6 +6,11 @@
 
 
 
+/**
+ * Local development helper: boots an in-memory MongoDB, points MONGO_URI at it,
+ * then starts the real server. Data is wiped whenever the process stops.
+ * Run with: npm run dev:local
+ */
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
 (async () => {

@@ -5,6 +5,11 @@ import { useTheme } from '../context/ThemeContext';
 import AuthShowcase from '../components/AuthShowcase';
 import { IconEye, IconEyeOff, IconMoon, IconSun } from '../components/Icons';
 
+/**
+ * Login page: split-panel form that authenticates via useAuth().login()
+ * and redirects to the feed on success.
+ * @returns {JSX.Element}
+ */
 export default function Login() {
   const { login } = useAuth();
   const { isDark, toggleTheme } = useTheme();
@@ -13,11 +18,17 @@ export default function Login() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  /** Updates a single form field by name and clears any stale error. */
   const handleChange = (e) => {
     setForm({ ...form, [e.target.name]: e.target.value });
     if (error) setError('');
   };
 
+  /**
+   * Submits the credentials to the API, surfacing failures inline.
+   * On success AuthContext persists the session and redirects.
+   * @param {Event} e - Form submit event.
+   */
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');

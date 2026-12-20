@@ -32,6 +32,11 @@ const TAB_CONFIG = {
   liked: { filter: 'liked', sort: 'latest', emptyTitle: 'No liked posts yet', emptyText: 'Posts you like will show up in this collection.' },
 };
 
+/**
+ * Reads the cached first-page feed for instant paint on reload.
+ * @param {string} [userId] - Cache is per-user; guests (undefined) are ignored.
+ * @returns {{ posts: object[], total: number, hasMore: boolean, stats: object }|null}
+ */
 function readFeedCache(userId) {
   try {
     const raw = localStorage.getItem(FEED_CACHE_KEY);
@@ -44,6 +49,12 @@ function readFeedCache(userId) {
   }
 }
 
+/**
+ * Persists the first page of the default feed to localStorage for instant
+ * reloads. Silently ignores quota errors.
+ * @param {string} [userId]
+ * @param {{ posts: object[], total: number, hasMore: boolean, stats: object }} payload
+ */
 function writeFeedCache(userId, payload) {
   try {
     localStorage.setItem(
@@ -55,6 +66,13 @@ function writeFeedCache(userId, payload) {
   }
 }
 
+/**
+ * Main feed page: composes posts, applies debounced search, switches between
+ * All/Popular/My/Liked tabs, and paginates with "Load more". Keeps an
+ * in-memory + localStorage cache for instant reloads and updates stats
+ * optimistically on create/update/delete.
+ * @returns {JSX.Element}
+ */
 export default function Feed() {
   const { user } = useAuth();
   const composerInputRef = useRef(null);
@@ -85,6 +103,15 @@ export default function Feed() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  /**
+   * Fetches one page of the feed for the given tab/search.
+   * Shows skeleton, stale-while-revalidate, or load-more states as appropriate,
+   * ignores out-of-order responses, and caches page 1 of the default tab.
+   * @param {number} targetPage - 1-based page to load.
+   * @param {boolean} append - Append to the list (load more) instead of replacing.
+   * @param {'all'|'popular'|'mine'|'liked'} tab
+   * @param {string} searchQuery - Already-debounced search text.
+   */
   const loadFeed = useCallback(
     async (targetPage, append, tab, searchQuery) => {
       const reqId = ++requestIdRef.current;
@@ -150,6 +177,7 @@ export default function Feed() {
     loadFeed(1, false, activeTab, debouncedSearch);
   }, [activeTab, debouncedSearch, loadFeed]);
 
+  /** Scrolls to and focuses the create-post composer (sidebar/mobile buttons). */
   const handleFocusComposer = () => {
     if (composerInputRef.current) {
       composerInputRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -157,6 +185,11 @@ export default function Feed() {
     }
   };
 
+  /**
+   * Called by CreatePost after a successful publish: bumps stats, prepends the
+   * post to the current view (or switches to the All tab when it wouldn't show).
+   * @param {object} newPost
+   */
   const handleCreated = (newPost) => {
     const nextStats = {
       ...stats,
@@ -187,6 +220,11 @@ export default function Feed() {
     }
   };
 
+  /**
+   * Applies an updated post (from like/comment) into the list, adjusting the
+   * community/personal stats by the like and comment deltas.
+   * @param {object} updatedPost
+   */
   const handlePostUpdated = useCallback(
     (updatedPost) => {
       setPosts((prev) => {
@@ -224,6 +262,11 @@ export default function Feed() {
     [activeTab, debouncedSearch, hasMore, stats, total, user]
   );
 
+  /**
+   * Removes a deleted post from the list and subtracts its likes/comments
+   * from the stats so the sidebar stays accurate.
+   * @param {string} id - Deleted post id.
+   */
   const handleDeleted = useCallback(
     (id) => {
       setPosts((prev) => {

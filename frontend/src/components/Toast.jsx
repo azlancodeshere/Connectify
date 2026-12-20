@@ -6,13 +6,23 @@ const ToastContext = createContext(null);
 
 
 
+/**
+ * Toast provider: keeps a max of 4 stacked notifications, auto-dismissing
+ * each after 3.4s. Exposes show/success/error/info via useToast().
+ */
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
 
+  /** Removes a single toast by id. */
   const remove = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  /**
+   * Queues a new toast and schedules its auto-dismissal.
+   * @param {string} message - Text to display.
+   * @param {'info'|'success'|'error'} type - Visual variant.
+   */
   const show = useCallback(
     (message, type = 'info') => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -57,6 +67,11 @@ export function ToastProvider({ children }) {
   );
 }
 
+/**
+ * Show toast notifications from anywhere under <ToastProvider>.
+ * @returns {{ show: Function, success: Function, error: Function, info: Function }}
+ * @throws {Error} When used outside <ToastProvider>.
+ */
 export function useToast() {
   const ctx = useContext(ToastContext);
   if (!ctx) throw new Error('useToast must be used inside <ToastProvider>');

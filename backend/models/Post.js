@@ -5,6 +5,10 @@ const mongoose = require('mongoose');
 
 
 
+/**
+ * Embedded comment sub-document: stores the commenter's username (denormalized
+ * for fast reads) plus their avatar color, text, and timestamp.
+ */
 const commentSchema = new mongoose.Schema(
   {
     user: { type: String, required: true, trim: true },
@@ -20,6 +24,11 @@ const commentSchema = new mongoose.Schema(
 
 
 
+/**
+ * Post schema (`posts` collection).
+ * Author name/avatar and likes/comments are denormalized so the feed can be
+ * served with a single query (no joins, no extra lookups per card).
+ */
 const postSchema = new mongoose.Schema(
   {
     author: {
@@ -38,10 +47,11 @@ const postSchema = new mongoose.Schema(
 );
 
 
+// Speeds up the default "latest first" feed and the author's "My Posts" filter.
 postSchema.index({ createdAt: -1 });
 postSchema.index({ author: 1, createdAt: -1 });
 
-
+// Serialize a friendly JSON shape: string id, counts, and no internal fields.
 postSchema.set('toJSON', {
   transform(_doc, ret) {
     ret.id = ret._id.toString();
