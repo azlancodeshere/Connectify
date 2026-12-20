@@ -28,7 +28,7 @@ view **every username who liked a post**, switch between **Light & Dark mode**, 
 
 ```text
 Connectify/
-├── PLAN.md                 # Architecture, data model & deployment guide
+├── .github/workflows/      # CI checks + Render keep-alive ping
 ├── render.yaml             # One-click Render blueprint for backend
 ├── start-local.sh          # Zero-config local runner (Atlas or in-memory MongoDB)
 ├── backend/                # Node.js + Express + MongoDB REST API
@@ -94,6 +94,7 @@ All responses follow `{ success, message?, data }`.
 | GET | `/api/auth/me` | Required | Current authenticated user |
 | GET | `/api/posts?page=1&limit=10&filter=all&sort=latest&search=` | Optional | Paginated feed + community/user stats |
 | GET | `/api/posts/:id` | – | Single post by ID |
+| GET | `/api/posts/:id/image` | – | Stream a post's image (browser-cacheable) |
 | POST | `/api/posts` | Required | Create post (text, image, or both) |
 | POST | `/api/posts/:id/like` | Required | Atomically toggle like |
 | POST | `/api/posts/:id/comment` | Required | Add embedded comment |
@@ -108,9 +109,19 @@ All responses follow `{ success, message?, data }`.
 |-------|----------|-----------------|
 | Database | MongoDB Atlas | M0 free tier (`MONGO_URI`) |
 | Backend | Render | [render.yaml](render.yaml) |
-| Frontend | Vercel / Netlify | [frontend/vercel.json](frontend/vercel.json) |
+| Frontend | Vercel | [frontend/vercel.json](frontend/vercel.json) |
 
-See [PLAN.md](PLAN.md) §9 for step-by-step deployment instructions.
+### Live deployment
+
+| Layer | URL |
+|-------|-----|
+| Frontend (Vercel) | https://connectify-feed.vercel.app |
+| Backend (Render) | https://connectify-l4mn.onrender.com |
+| API health check | https://connectify-l4mn.onrender.com/api/health |
+| GitHub repository | https://github.com/azlancodeshere/Connectify |
+
+Deploy in order: **MongoDB Atlas → Render (`render.yaml` blueprint) → Vercel (`frontend/vercel.json`)**.
+Set `CLIENT_ORIGIN` on Render to the Vercel URL so the browser is allowed to call the API.
 
 ---
 
