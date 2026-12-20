@@ -21,3 +21,7 @@ npm-debug.log*
 
 # Misc
 coverage/
+
+# Docs kept local only
+PLAN.md
+DEPLOY.md
