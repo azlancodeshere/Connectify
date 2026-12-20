@@ -211,9 +211,7 @@ export default function Layout({
             </ul>
           </div>
 
-          <p className="sidebar-footer">
-            Connectify · Built with React, Express &amp; MongoDB (2 collections).
-          </p>
+          
         </aside>
       </div>
 
