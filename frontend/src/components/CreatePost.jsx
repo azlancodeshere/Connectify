@@ -90,9 +90,9 @@ export default function CreatePost({ onCreated, inputRef }) {
   const fileRef = useRef(null);
 
   
-   * Validates and reads an image File into a compressed data URL.
-   * Rejects non-images and files over 4 MB with a friendly error.
-   * @param {File} [file]
+   // Validates and reads an image File into a compressed data URL.
+   // Rejects non-images and files over 4 MB with a friendly error.
+    
    
   const readImageFile = (file) => {
     setError('');
